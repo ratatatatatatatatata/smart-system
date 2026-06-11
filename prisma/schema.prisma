@@ -1,0 +1,361 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  BROKER_ADMIN
+  BRANCH_MANAGER
+  AGENT
+  FINANCE
+  INSURER_VIEWER
+}
+
+enum CustomerType {
+  INDIVIDUAL
+  COMPANY
+}
+
+enum ContractStatus {
+  DRAFT
+  PENDING_PAYMENT
+  PAID
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PENDING
+  PAID
+  FAILED
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum ClaimStatus {
+  SUBMITTED
+  REVIEWING
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum PricingType {
+  FIXED
+  PERCENT_OF_VALUATION
+  DURATION_BASED
+  VEHICLE_BASED
+}
+
+enum FeeType {
+  FIXED
+  PERCENT
+}
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  phone         String?
+  passwordHash  String
+  role          Role     @default(AGENT)
+  branchId      String?
+  branch        Branch?  @relation(fields: [branchId], references: [id])
+  insurerId     String?
+  insurer       InsuranceCompany? @relation(fields: [insurerId], references: [id])
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  contracts     Contract[] @relation("AgentContracts")
+  refundsMade   Refund[]   @relation("RefundRequestedBy")
+  refundsApproved Refund[] @relation("RefundApprovedBy")
+  auditLogs     AuditLog[]
+  managedBranches Branch[] @relation("BranchManager")
+}
+
+model Branch {
+  id          String   @id @default(cuid())
+  name        String
+  address     String?
+  phone       String?
+  managerId   String?
+  manager     User?    @relation("BranchManager", fields: [managerId], references: [id])
+  salesTarget Decimal  @default(0) @db.Decimal(18, 2)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  users     User[]
+  contracts Contract[]
+}
+
+model InsuranceCompany {
+  id            String   @id @default(cuid())
+  name          String
+  logoUrl       String?
+  contactPerson String?
+  phone         String?
+  email         String?
+  isActive      Boolean  @default(true)
+  apiConnected  Boolean  @default(false)
+  commissionPct Decimal  @default(10) @db.Decimal(5, 2)
+  createdAt     DateTime @default(now())
+
+  products  InsuranceProduct[]
+  contracts Contract[]
+  viewers   User[]
+}
+
+model InsuranceCategory {
+  id        String   @id @default(cuid())
+  name      String
+  icon      String?
+  sortOrder Int      @default(0)
+  isVehicle Boolean  @default(false)
+  isActive  Boolean  @default(true)
+
+  subcategories InsuranceSubcategory[]
+  products      InsuranceProduct[]
+  contracts     Contract[]
+}
+
+model InsuranceSubcategory {
+  id         String   @id @default(cuid())
+  name       String
+  categoryId String
+  category   InsuranceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  isActive   Boolean  @default(true)
+
+  products  InsuranceProduct[]
+  contracts Contract[]
+}
+
+model InsuranceProduct {
+  id            String      @id @default(cuid())
+  name          String
+  companyId     String
+  company       InsuranceCompany @relation(fields: [companyId], references: [id])
+  categoryId    String
+  category      InsuranceCategory @relation(fields: [categoryId], references: [id])
+  subcategoryId String?
+  subcategory   InsuranceSubcategory? @relation(fields: [subcategoryId], references: [id])
+  pricingType   PricingType @default(PERCENT_OF_VALUATION)
+  premiumRate   Decimal     @default(1) @db.Decimal(8, 4) // percent or multiplier
+  basePremium   Decimal     @default(0) @db.Decimal(18, 2) // for FIXED / VEHICLE_BASED
+  minPremium    Decimal     @default(0) @db.Decimal(18, 2)
+  maxPremium    Decimal?    @db.Decimal(18, 2)
+  durations     Int[]       @default([1, 2, 3]) // years
+  description   String?
+  isVehicle     Boolean     @default(false)
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+
+  pricingRules PricingRule[]
+  contracts    Contract[]
+  platformFeeRules PlatformFeeRule[]
+  commissionRules  CommissionRule[]
+}
+
+model PricingRule {
+  id         String  @id @default(cuid())
+  productId  String
+  product    InsuranceProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  label      String
+  // generic rule payload e.g. { engineFrom, engineTo, multiplier } or { durationYears, multiplier }
+  rule       Json
+  isActive   Boolean @default(true)
+}
+
+model Customer {
+  id             String       @id @default(cuid())
+  firstName      String
+  lastName       String
+  registerNumber String       @unique
+  phone          String?
+  email          String?
+  address        String?
+  type           CustomerType @default(INDIVIDUAL)
+  notes          String?
+  createdAt      DateTime     @default(now())
+
+  vehicles  Vehicle[]
+  contracts Contract[]
+  claims    Claim[]
+}
+
+model Vehicle {
+  id               String   @id @default(cuid())
+  plateNumber      String   @unique
+  ownerRegister    String?
+  customerId       String?
+  customer         Customer? @relation(fields: [customerId], references: [id])
+  brand            String
+  model            String
+  year             Int
+  vin              String?
+  color            String?
+  engineCapacity   Int?     // cc
+  hasTrailer       Boolean  @default(false)
+  vehicleType      String?  // суудлын, ачааны, автобус...
+  inspectionPassed Boolean  @default(true)
+  taxPaid          Boolean  @default(true)
+  hasFines         Boolean  @default(false)
+  createdAt        DateTime @default(now())
+
+  contracts Contract[]
+}
+
+model Contract {
+  id               String         @id @default(cuid())
+  contractNumber   String         @unique
+  policyNumber     String?        @unique
+  customerId       String
+  customer         Customer       @relation(fields: [customerId], references: [id])
+  vehicleId        String?
+  vehicle          Vehicle?       @relation(fields: [vehicleId], references: [id])
+  companyId        String
+  company          InsuranceCompany @relation(fields: [companyId], references: [id])
+  categoryId       String
+  category         InsuranceCategory @relation(fields: [categoryId], references: [id])
+  subcategoryId    String?
+  subcategory      InsuranceSubcategory? @relation(fields: [subcategoryId], references: [id])
+  productId        String
+  product          InsuranceProduct @relation(fields: [productId], references: [id])
+  branchId         String
+  branch           Branch         @relation(fields: [branchId], references: [id])
+  agentId          String
+  agent            User           @relation("AgentContracts", fields: [agentId], references: [id])
+  valuationAmount  Decimal        @default(0) @db.Decimal(18, 2)
+  premiumAmount    Decimal        @default(0) @db.Decimal(18, 2)
+  platformFee      Decimal        @default(0) @db.Decimal(18, 2)
+  brokerCommission Decimal        @default(0) @db.Decimal(18, 2)
+  totalPayment     Decimal        @default(0) @db.Decimal(18, 2)
+  durationYears    Int            @default(1)
+  customRate       Decimal?       @db.Decimal(8, 4)
+  startDate        DateTime?
+  endDate          DateTime?
+  paidAt           DateTime?
+  status           ContractStatus @default(DRAFT)
+  notes            String?
+  meta             Json?          // auto-insurance extras: driver experience, trailer, co-drivers...
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  payments    Payment[]
+  refunds     Refund[]
+  claims      Claim[]
+  attachments Attachment[]
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  invoiceNumber String        @unique
+  contractId    String
+  contract      Contract      @relation(fields: [contractId], references: [id])
+  amount        Decimal       @db.Decimal(18, 2)
+  status        PaymentStatus @default(UNPAID)
+  method        String        @default("QPAY")
+  qrText        String?
+  paidAt        DateTime?
+  createdAt     DateTime      @default(now())
+}
+
+model Refund {
+  id            String       @id @default(cuid())
+  contractId    String
+  contract      Contract     @relation(fields: [contractId], references: [id])
+  reason        String
+  amount        Decimal      @db.Decimal(18, 2)
+  status        RefundStatus @default(PENDING)
+  requestedById String
+  requestedBy   User         @relation("RefundRequestedBy", fields: [requestedById], references: [id])
+  approvedById  String?
+  approvedBy    User?        @relation("RefundApprovedBy", fields: [approvedById], references: [id])
+  approvedAt    DateTime?
+  rejectNote    String?
+  createdAt     DateTime     @default(now())
+}
+
+model Claim {
+  id          String      @id @default(cuid())
+  contractId  String
+  contract    Contract    @relation(fields: [contractId], references: [id])
+  customerId  String
+  customer    Customer    @relation(fields: [customerId], references: [id])
+  claimType   String
+  amount      Decimal     @db.Decimal(18, 2)
+  description String?
+  status      ClaimStatus @default(SUBMITTED)
+  notes       String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  attachments Attachment[]
+}
+
+model Attachment {
+  id         String   @id @default(cuid())
+  fileName   String
+  mimeType   String?
+  url        String   // mock storage path
+  contractId String?
+  contract   Contract? @relation(fields: [contractId], references: [id])
+  claimId    String?
+  claim      Claim?    @relation(fields: [claimId], references: [id])
+  createdAt  DateTime @default(now())
+}
+
+model PlatformFeeRule {
+  id        String  @id @default(cuid())
+  name      String
+  feeType   FeeType @default(PERCENT)
+  value     Decimal @db.Decimal(18, 2) // amount or percent
+  productId String? // null = global
+  product   InsuranceProduct? @relation(fields: [productId], references: [id])
+  isActive  Boolean @default(true)
+}
+
+model CommissionRule {
+  id         String  @id @default(cuid())
+  name       String
+  brokerPct  Decimal @default(10) @db.Decimal(5, 2)
+  agentPct   Decimal @default(3) @db.Decimal(5, 2)
+  insurerPct Decimal @default(12) @db.Decimal(5, 2)
+  productId  String? // null = global
+  product    InsuranceProduct? @relation(fields: [productId], references: [id])
+  isActive   Boolean @default(true)
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String
+  entityId   String?
+  oldValue   Json?
+  newValue   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
